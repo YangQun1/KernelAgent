@@ -17,6 +17,7 @@
 from utils.providers.model_config import ModelConfig
 from utils.providers.openai_provider import OpenAIProvider
 from utils.providers.anthropic_provider import AnthropicProvider
+from utils.providers.bedrock_provider import BedrockProvider
 from utils.providers.relay_provider import RelayProvider
 
 
@@ -41,27 +42,27 @@ AVAILABLE_MODELS = [
     # Anthropic Claude 4 Models (Latest)
     ModelConfig(
         name="claude-opus-4-6",
-        provider_classes=[AnthropicProvider],
+        provider_classes=[AnthropicProvider, BedrockProvider],
         description="Claude 4.6 Opus - most intelligent (Released Feb 2026)",
     ),
     ModelConfig(
         name="claude-sonnet-4-6",
-        provider_classes=[AnthropicProvider],
+        provider_classes=[AnthropicProvider, BedrockProvider],
         description="Claude 4.6 Sonnet - fast and powerful (Released Feb 2026)",
     ),
     ModelConfig(
         name="claude-opus-4-1-20250805",
-        provider_classes=[AnthropicProvider],
+        provider_classes=[AnthropicProvider, BedrockProvider],
         description="Claude 4.1 Opus - most capable (Released Aug 2025)",
     ),
     ModelConfig(
         name="claude-sonnet-4-20250514",
-        provider_classes=[AnthropicProvider],
+        provider_classes=[AnthropicProvider, BedrockProvider],
         description="Claude 4 Sonnet - high performance (Released May 2025)",
     ),
     ModelConfig(
         name="claude-sonnet-4-5-20250929",
-        provider_classes=[AnthropicProvider],
+        provider_classes=[AnthropicProvider, BedrockProvider],
         description="Claude 4.5 Sonnet - latest balanced model (Released Sep 2025)",
     ),
     ModelConfig(
