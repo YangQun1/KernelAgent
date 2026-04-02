@@ -91,6 +91,7 @@ class TritonKernelAgent:
         self._platform_config = (
             target_platform if target_platform else get_platform("cuda")
         )
+        self._runtime_gpu_info = self._detect_runtime_gpu_info()
         self.no_cusolver = no_cusolver
         self.test_timeout_s = test_timeout_s
 
@@ -112,6 +113,67 @@ class TritonKernelAgent:
             no_cusolver=self.no_cusolver,
             test_timeout_s=self.test_timeout_s,
         )
+
+    def _detect_runtime_gpu_info(self) -> dict[str, Any]:
+        """Best-effort detection of basic accelerator info for prompt guardrails."""
+        info: dict[str, Any] = {
+            "platform": self._platform_config.name,
+            "device": self._platform_config.device_string,
+        }
+
+        try:
+            import torch
+
+            total_memory_bytes = None
+
+            if self._platform_config.name == "cuda":
+                if not torch.cuda.is_available():
+                    return info
+
+                device_index = torch.cuda.current_device()
+                props = torch.cuda.get_device_properties(device_index)
+
+                info.update(
+                    {
+                        "name": torch.cuda.get_device_name(device_index),
+                        "architecture": f"sm_{props.major}{props.minor}",
+                        "sm_count": int(getattr(props, "multi_processor_count", 0)),
+                        "total_memory_gb": float(props.total_memory) / (1024**3),
+                    }
+                )
+                total_memory_bytes = int(props.total_memory)
+
+            elif self._platform_config.name == "xpu":
+                xpu = getattr(torch, "xpu", None)
+                if not xpu or not xpu.is_available():
+                    return info
+
+                device_index = 0
+                if hasattr(xpu, "current_device"):
+                    device_index = int(xpu.current_device())
+
+                info["name"] = (
+                    xpu.get_device_name(device_index)
+                    if hasattr(xpu, "get_device_name")
+                    else "intel_xpu"
+                )
+
+                if hasattr(xpu, "get_device_properties"):
+                    props = xpu.get_device_properties(device_index)
+                    total_memory = getattr(props, "total_memory", None)
+                    if total_memory is not None:
+                        total_memory_bytes = int(total_memory)
+                        info["total_memory_gb"] = float(total_memory) / (1024**3)
+
+            if total_memory_bytes and total_memory_bytes > 0:
+                info["total_memory_gb"] = float(total_memory_bytes) / (1024**3)
+
+        except Exception as e:
+            logging.getLogger("TritonKernelAgent").debug(
+                "GPU info detection failed: %s", e
+            )
+
+        return info
 
     def _setup_logging(self):
         """Setup agent logging."""
@@ -241,6 +303,7 @@ class TritonKernelAgent:
                 prompt = self.prompt_manager.render_test_generation_prompt(
                     problem_description=problem_description,
                     provided_test_code=provided_test_code,
+                    gpu_info=self._runtime_gpu_info,
                 )
 
                 # Call LLM API
@@ -362,6 +425,7 @@ if __name__ == "__main__":
                 prompt = self.prompt_manager.render_kernel_generation_prompt(
                     problem_description=problem_description,
                     test_code=test_code,
+                    gpu_info=self._runtime_gpu_info,
                     no_cusolver=self.no_cusolver,
                 )
 

@@ -18,6 +18,25 @@ Generate a comprehensive test for a Triton kernel based on the following problem
 
 {{ problem_description }}
 
+{% if gpu_info -%}
+TARGET ACCELERATOR CONTEXT:
+- Platform: {{ gpu_info.platform or device_string }}
+- Device: {{ gpu_info.device or device_string }}
+{% if gpu_info.name %}- GPU Name: {{ gpu_info.name }}{% endif %}
+{% if gpu_info.architecture %}- Architecture: {{ gpu_info.architecture }}{% endif %}
+{% if gpu_info.total_memory_gb is defined %}- Total Memory: {{ "%.2f"|format(gpu_info.total_memory_gb) }} GB{% endif %}
+When creating test tensors, pay attention to allocation size and avoid OOM on this device.
+Prefer memory-conscious shapes and avoid unnecessary large temporary tensors.
+{%- endif %}
+
+MEMORY ACCOUNTING RULES (IMPORTANT):
+- Account for ALL tensors when planning memory usage, not just model inputs/outputs.
+- Include auxiliary tensors such as `expected`, `diff`, `abs_diff`, masks, copied views, and debug buffers.
+- Treat dtype conversion as extra allocation risk: `x.float()`, `x.to(torch.float32)`, `x.clone()`, and `x.contiguous()` may allocate new full-size tensors.
+- Avoid creating multiple full-size temporary tensors at once; prefer staged checks and release references early.
+- For large outputs, avoid full-tensor debug materialization. Print sampled slices/stats instead of allocating large expanded debug tensors.
+- If numerical comparison may be memory-heavy, prefer low-memory patterns (chunked comparison or reduced summaries) over building giant intermediate tensors.
+
 {% if provided_test_code -%}
 REFERENCE TEST CODE:
 The user has provided the following test code as reference. Use this to understand the expected behavior and requirements, but generate a new test that follows our standardized format:
@@ -75,6 +94,7 @@ CRITICAL TEST DATA REQUIREMENTS:
 - Use the exact shapes and dtypes mentioned in the problem description
 - Use non-zero random tensors (e.g., torch.randn/torch.rand) for inputs; never feed all-zero data unless the problem explicitly requires it, because zero inputs can hide missing computation.
 - Only create variations if the problem description is vague about the input specifications
+- If exact shapes appear too large for available memory, keep semantics but reduce size minimally and explicitly print the applied downscale in the test logs.
 - If original problem description specifies FP32, convert to BF16 problems instead of FP32 problems
 - AVOID FP32 for inputs and outputs - use BF16 instead when users specify FP32 problems
   - EXCEPTION: If the user cast example inputs explicitly to FP32, test with both FP32 and BF16
@@ -87,10 +107,14 @@ DEBUGGING REQUIREMENTS:
   - Input tensor shapes, dtypes, and sample values
   - Any intermediate results that can help identify the issue
   - Use torch.allclose() with appropriate tolerances for floating point comparisons
+  - On XPU, do NOT run torch.allclose directly on XPU tensors; move tensors to CPU first, run allclose on CPU, then release CPU copies
 - Include try/except blocks around numerical comparisons to catch and debug assertion errors
+- Keep debugging memory-safe: do not call expensive full-tensor conversions/prints on very large tensors; use sampled elements and scalar summary stats.
 
 NUMERICAL TOLERANCE REQUIREMENTS:
 - Use DEFAULT tolerances: rtol=1e-3, atol=1e-3 for torch.allclose()
+- For XPU runs, perform allclose on CPU copies (e.g., result_cpu = result.detach().to('cpu')) instead of comparing on XPU directly.
+- After CPU-based comparison on XPU runs, delete temporary CPU tensors; if needed, call torch.xpu.empty_cache() to mitigate allocator pressure during long tests.
 - Adjust tolerances ONLY if needed based on:
   - Input data type (float16 and bfloat16 may need looser tolerances like rtol=1e-2, atol=2e-2)
   - Input value ranges (very large or very small values may need adjusted tolerances)

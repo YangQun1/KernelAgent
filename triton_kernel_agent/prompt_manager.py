@@ -144,7 +144,10 @@ class PromptManager:
                     self.templates[template_name] = self.env.get_template(template_file)
 
     def render_test_generation_prompt(
-        self, problem_description: str, provided_test_code: str | None = None
+        self,
+        problem_description: str,
+        provided_test_code: str | None = None,
+        gpu_info: dict | None = None,
     ) -> str:
         """
         Render the test generation prompt.
@@ -161,6 +164,7 @@ class PromptManager:
             problem_description=problem_description,
             provided_test_code=provided_test_code,
             device_string=self.target_platform.device_string,
+            gpu_info=gpu_info,
         )
 
     def render_kernel_generation_prompt(
@@ -168,6 +172,7 @@ class PromptManager:
         problem_description: str,
         test_code: str,
         triton_guidelines: str | None = None,
+        gpu_info: dict | None = None,
         no_cusolver: bool = False,
     ) -> str:
         """
@@ -193,6 +198,7 @@ class PromptManager:
             test_code=test_code,
             triton_guidelines=triton_guidelines,
             kernel_guidance=self.target_platform.kernel_guidance,
+            gpu_info=gpu_info,
             no_cusolver=no_cusolver,
         )
 

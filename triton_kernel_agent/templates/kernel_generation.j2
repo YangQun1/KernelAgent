@@ -18,6 +18,19 @@ limitations under the License.
 
 TASK: Generate a complete Python implementation of a Triton kernel based on the following test requirements.
 
+{% if gpu_info %}
+TARGET ACCELERATOR CONTEXT:
+- Platform: {{ gpu_info.platform }}
+- Device: {{ gpu_info.device }}
+{% if gpu_info.name %}- GPU Name: {{ gpu_info.name }}{% endif %}
+{% if gpu_info.architecture %}- Architecture: {{ gpu_info.architecture }}{% endif %}
+{% if gpu_info.sm_count %}- SM Count: {{ gpu_info.sm_count }}{% endif %}
+{% if gpu_info.total_memory_gb is defined %}- Total Memory: {{ "%.2f"|format(gpu_info.total_memory_gb) }} GB{% endif %}
+
+Use this hardware context to select practical launch parameters and temporary-buffer sizes.
+Avoid designs that require very large intermediate allocations that are likely to OOM on this device.
+{% endif %}
+
 TEST CODE:
 Analyze this test to understand what the kernel needs to implement:
 
@@ -35,6 +48,7 @@ RUNTIME RESTRICTIONS:
 - All mathematical work (convolutions, activations, pooling, reductions, etc.) must execute inside Triton kernels.
 - Never import or instantiate `torch.nn` modules, call `torch.nn.functional` (or aliases such as `F.*`), or rely on PyTorch helpers like `torch.conv*`, `torch.tanh`, `torch.sigmoid`, `torch.max_pool*`, etc.
 - Allowed PyTorch usage is limited to allocation helpers (`torch.empty_like`, `torch.zeros`, etc.), dtype/device checks, and assertions needed to launch the Triton kernel.
+- Keep wrapper allocations memory-conscious; avoid creating large duplicate tensors when in-place-safe alternatives exist.
 
 CRITICAL REQUIREMENTS - NO CHEATING ALLOWED:
 1. The implementation must be a complete, valid Python file
