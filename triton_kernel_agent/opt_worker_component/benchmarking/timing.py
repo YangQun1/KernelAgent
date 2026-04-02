@@ -25,11 +25,48 @@ Inspired by KernelBench's timing.py
 import hashlib
 import importlib.util
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
 import numpy as np
 import torch
+
+
+def _device_type(device: torch.device | str | None) -> str:
+    """Normalize device backend name (e.g. ``cuda``, ``xpu``, ``cpu``)."""
+    if device is None:
+        return "cpu"
+    if isinstance(device, torch.device):
+        return device.type
+    return str(device).split(":")[0]
+
+
+def synchronize_device(device: torch.device | str | None) -> None:
+    """Synchronize the target device if it supports explicit sync."""
+    backend = _device_type(device)
+    if backend == "cuda":
+        torch.cuda.synchronize(device=device)
+    elif backend == "xpu" and hasattr(torch, "xpu"):
+        torch.xpu.synchronize()
+
+
+def get_device_name(device: torch.device | str | None) -> str:
+    """Return a human-readable device name for stats/logging."""
+    backend = _device_type(device)
+    try:
+        if backend == "cuda":
+            return torch.cuda.get_device_name(device=device)
+        if backend == "xpu" and hasattr(torch, "xpu"):
+            idx = 0
+            if isinstance(device, torch.device) and device.index is not None:
+                idx = device.index
+            elif isinstance(device, str) and ":" in device:
+                idx = int(device.split(":", 1)[1])
+            return torch.xpu.get_device_name(idx)
+    except Exception:
+        pass
+    return str(device)
 
 
 # =============================================================================
@@ -168,7 +205,7 @@ def prepare_pytorch_model(
         init_inputs = [init_inputs]
 
     model = Model(*init_inputs) if init_inputs else Model()
-    model = model.cuda()
+    model = model.to(device=device)
     has_parameters = any(p.numel() > 0 for p in model.parameters())
 
     inputs = get_inputs()
@@ -186,9 +223,9 @@ def prepare_pytorch_model(
             model = model.to(target_dtype)
         inputs = [
             (
-                inp.cuda().to(target_dtype)
+                inp.to(device=device).to(target_dtype)
                 if isinstance(inp, torch.Tensor) and inp.is_floating_point()
-                else inp.cuda()
+                else inp.to(device=device)
                 if isinstance(inp, torch.Tensor)
                 else inp
             )
@@ -202,10 +239,10 @@ def prepare_pytorch_model(
             if isinstance(inp, torch.Tensor):
                 if i == 0 and inp.is_floating_point():
                     # First input (predictions) - convert to float32 for compatibility
-                    processed_inputs.append(inp.cuda().to(torch.float32))
+                    processed_inputs.append(inp.to(device=device).to(torch.float32))
                 else:
-                    # Other inputs (like targets) - just move to CUDA, preserve dtype
-                    processed_inputs.append(inp.cuda())
+                    # Other inputs (like targets) - just move to target device, preserve dtype
+                    processed_inputs.append(inp.to(device=device))
             else:
                 processed_inputs.append(inp)
         inputs = processed_inputs
@@ -288,6 +325,9 @@ def time_with_cuda_events(
     Returns:
         List of elapsed times in milliseconds (length = num_trials)
     """
+    if _device_type(device) != "cuda":
+        raise ValueError("time_with_cuda_events requires a CUDA device")
+
     if device is None:
         device = torch.cuda.current_device()
 
@@ -395,6 +435,9 @@ def time_with_triton_do_bench(
     Returns:
         List of all trial times in milliseconds
     """
+    if _device_type(device) != "cuda":
+        raise ValueError("time_with_triton_do_bench currently requires CUDA")
+
     if device is None:
         device = torch.cuda.current_device()
 
@@ -419,6 +462,35 @@ def time_with_triton_do_bench(
         )
 
     return times
+
+
+def time_with_host_timer(
+    kernel_fn: Callable,
+    args: list[Any],
+    num_warmup: int = 3,
+    num_trials: int = 10,
+    discard_first: int = 0,
+    verbose: bool = False,
+    device: Optional[torch.device | str] = None,
+) -> list[float]:
+    """Time kernel with host timer + explicit device synchronization."""
+    for _ in range(num_warmup):
+        kernel_fn(*args)
+        synchronize_device(device)
+
+    elapsed_times: list[float] = []
+    for trial in range(num_trials + discard_first):
+        synchronize_device(device)
+        t0 = time.perf_counter()
+        kernel_fn(*args)
+        synchronize_device(device)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if trial >= discard_first:
+            if verbose:
+                print(f"  Trial {trial - discard_first + 1}: {elapsed_ms:.3f} ms")
+            elapsed_times.append(elapsed_ms)
+
+    return elapsed_times
 
 
 def compute_timing_stats(
@@ -453,7 +525,7 @@ def compute_timing_stats(
     }
 
     if device is not None:
-        stats["hardware"] = torch.cuda.get_device_name(device=device)
+        stats["hardware"] = get_device_name(device)
         stats["device"] = str(device)
 
     return stats

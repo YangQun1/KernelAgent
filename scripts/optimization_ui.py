@@ -663,6 +663,14 @@ def build_interface() -> gr.Blocks:
                     info="Select the GPU on your machine.",
                 )
 
+                platform_dropdown = gr.Dropdown(
+                    choices=["cuda", "xpu"],
+                    label="Target Platform",
+                    value="cuda",
+                    interactive=True,
+                    info="Select target platform for verification and optimization.",
+                )
+
                 max_rounds_slider = gr.Slider(
                     1, 10, value=5, step=1, label="Max Optimization Rounds"
                 )
@@ -795,6 +803,7 @@ def build_interface() -> gr.Blocks:
             model_name: str,
             strategy_choice: str,
             gpu_name: str,
+            target_platform: str,
             max_rounds: int,
             high_reasoning: bool,
             api_key: str | None,
@@ -826,7 +835,7 @@ def build_interface() -> gr.Blocks:
                             gpu_name=gpu_name,
                             max_rounds=int(max_rounds),
                             high_reasoning=high_reasoning,
-                            platform="cuda",
+                            platform=target_platform,
                             api_key=api_key,
                             strategy=strategy,
                             num_workers=num_workers,
@@ -950,6 +959,7 @@ def build_interface() -> gr.Blocks:
                 model_dropdown,
                 strategy_radio,
                 gpu_dropdown,
+                platform_dropdown,
                 max_rounds_slider,
                 high_reasoning_cb,
                 api_key_input,

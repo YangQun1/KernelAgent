@@ -32,6 +32,8 @@ from triton_kernel_agent.opt_worker_component.benchmarking.timing import (
     compute_timing_stats,
     prepare_pytorch_model,
     time_with_cuda_events,
+    time_with_host_timer,
+    synchronize_device,
     time_with_triton_do_bench,
 )
 
@@ -85,6 +87,7 @@ class Benchmark:
         warmup: int = 25,
         repeat: int = 100,
         timing_method: str = "cuda_event",
+        target_platform: str = "cuda",
     ):
         """Initialize the benchmark.
 
@@ -96,6 +99,7 @@ class Benchmark:
             warmup: Number of warmup iterations (or warmup time in ms for do_bench)
             repeat: Number of repeat iterations (or rep time in ms for do_bench)
             timing_method: Timing method ("cuda_event", "do_bench", "host_time")
+            target_platform: Target platform (e.g., "cuda", "xpu")
         """
         self.logger = logger
         self.artifacts_dir = artifacts_dir
@@ -103,6 +107,14 @@ class Benchmark:
         self.warmup = warmup
         self.repeat = repeat
         self.timing_method = timing_method
+        self.target_platform = target_platform
+
+        if self.target_platform == "xpu" and self.timing_method == "cuda_event":
+            # XPU path uses host timer + explicit synchronize.
+            self.timing_method = "host_time"
+
+    def _runtime_device(self) -> str:
+        return "xpu" if self.target_platform == "xpu" else "cuda"
 
     def benchmark_kernel(
         self,
@@ -128,6 +140,7 @@ class Benchmark:
             with self.lock_manager:
                 results_json = self.artifacts_dir / "benchmark_results.json"
                 benchmark_script = Path(__file__).parent / "kernel_subprocess.py"
+                runtime_device = self._runtime_device()
 
                 cmd = [
                     sys.executable,
@@ -136,6 +149,8 @@ class Benchmark:
                     str(problem_file),
                     "--kernel",
                     str(kernel_file),
+                    "--device",
+                    runtime_device,
                     "--warmup",
                     str(self.warmup),
                     "--repeat",
@@ -199,13 +214,14 @@ class Benchmark:
         """
         try:
             with self.lock_manager:
+                runtime_device = self._runtime_device()
                 model, inputs = prepare_pytorch_model(
                     problem_file=problem_file,
-                    device="cuda",
+                    device=runtime_device,
                     dtype=dtype,
                 )
 
-                if self.timing_method == "do_bench":
+                if self.timing_method == "do_bench" and runtime_device == "cuda":
                     times = time_with_triton_do_bench(
                         lambda: model(*inputs),
                         [],
@@ -213,7 +229,7 @@ class Benchmark:
                         rep=self.repeat,
                         verbose=False,
                     )
-                else:  # cuda_event
+                elif self.timing_method == "cuda_event" and runtime_device == "cuda":
                     times = time_with_cuda_events(
                         lambda: model(*inputs),
                         [],
@@ -222,8 +238,17 @@ class Benchmark:
                         clear_cache=True,
                         verbose=False,
                     )
+                else:
+                    times = time_with_host_timer(
+                        lambda: model(*inputs),
+                        [],
+                        num_warmup=self.warmup,
+                        num_trials=self.repeat,
+                        device=runtime_device,
+                        verbose=False,
+                    )
 
-                stats = compute_timing_stats(times)
+                stats = compute_timing_stats(times, device=runtime_device)
 
                 return {
                     "time_ms": stats["mean"],
@@ -257,9 +282,10 @@ class Benchmark:
         """
         try:
             with self.lock_manager:
+                runtime_device = self._runtime_device()
                 model, inputs = prepare_pytorch_model(
                     problem_file=problem_file,
-                    device="cuda",
+                    device=runtime_device,
                     dtype=dtype,
                 )
 
@@ -268,9 +294,9 @@ class Benchmark:
                 # Extended warmup: 3 forward calls to trigger compilation
                 for _ in range(3):
                     model(*inputs)
-                torch.cuda.synchronize()
+                synchronize_device(runtime_device)
 
-                if self.timing_method == "do_bench":
+                if self.timing_method == "do_bench" and runtime_device == "cuda":
                     times = time_with_triton_do_bench(
                         lambda: model(*inputs),
                         [],
@@ -278,7 +304,7 @@ class Benchmark:
                         rep=self.repeat,
                         verbose=False,
                     )
-                else:  # cuda_event
+                elif self.timing_method == "cuda_event" and runtime_device == "cuda":
                     times = time_with_cuda_events(
                         lambda: model(*inputs),
                         [],
@@ -287,8 +313,17 @@ class Benchmark:
                         clear_cache=True,
                         verbose=False,
                     )
+                else:
+                    times = time_with_host_timer(
+                        lambda: model(*inputs),
+                        [],
+                        num_warmup=self.warmup,
+                        num_trials=self.repeat,
+                        device=runtime_device,
+                        verbose=False,
+                    )
 
-                stats = compute_timing_stats(times)
+                stats = compute_timing_stats(times, device=runtime_device)
 
                 return {
                     "time_ms": stats["mean"],

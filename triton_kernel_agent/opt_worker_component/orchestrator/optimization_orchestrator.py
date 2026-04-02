@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import re
 from collections import deque
@@ -477,6 +478,14 @@ class OptimizationOrchestrator:
                 error_feedback = "Failed to extract valid kernel code. Please provide complete kernel wrapped in ```python blocks."
                 continue
 
+            if self._stable_kernel_hash(optimized_kernel) == self._stable_kernel_hash(
+                current_kernel
+            ):
+                self.logger.warning(
+                    f"[{round_num}] Generated kernel is identical to current kernel "
+                    "(excluding KA_GENERATED provenance header)"
+                )
+
             # Verify and refine
             success, optimized_kernel, verify_error = self._verify_and_refine(
                 optimized_kernel,
@@ -874,11 +883,39 @@ class OptimizationOrchestrator:
                 )
                 return None
 
+            response_hash = hashlib.sha256(
+                response_text.encode("utf-8")
+            ).hexdigest()[:12]
+            kernel_hash = hashlib.sha256(
+                optimized_kernel.encode("utf-8")
+            ).hexdigest()[:12]
+            provenance_header = (
+                f"# KA_GENERATED round={round_num} "
+                f"response_sha256={response_hash} kernel_sha256={kernel_hash}\n"
+                "# 优化说明: 该候选由LLM优化流程生成\n"
+            )
+
+            if not optimized_kernel.startswith("# KA_GENERATED"):
+                optimized_kernel = provenance_header + optimized_kernel
+
             return optimized_kernel
 
         except Exception as e:
             self.logger.error(f"[{round_num}] LLM call failed: {e}")
             return None
+
+    @staticmethod
+    def _stable_kernel_hash(kernel_code: str) -> str:
+        """Hash kernel text after removing provenance-only header lines."""
+        filtered_lines = []
+        for line in kernel_code.splitlines():
+            if line.startswith("# KA_GENERATED"):
+                continue
+            if line.startswith("# 优化说明:"):
+                continue
+            filtered_lines.append(line.rstrip())
+        normalized = "\n".join(filtered_lines).strip()
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
     def _verify_and_refine(
         self,

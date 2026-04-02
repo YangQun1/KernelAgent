@@ -143,3 +143,7 @@ ehthumbs.db
 Thumbs.db
 # Local batch runner
 scripts/run_kernelbench_batch.py
+
+# kernel opt artifacts
+opt_manager_logs
+optimized_kernel_xpu.py

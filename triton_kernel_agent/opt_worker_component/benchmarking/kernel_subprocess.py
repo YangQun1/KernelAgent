@@ -37,6 +37,7 @@ from timing import (
     load_kernel_function,
     load_problem_interface,
     prepare_inputs,
+    time_with_host_timer,
 )
 from typing import Any, Callable, Tuple
 
@@ -142,6 +143,37 @@ def _extract_model_params(model: torch.nn.Module) -> tuple[dict[str, Any], list]
     return params, all_weights
 
 
+def _build_named_model_params(model: torch.nn.Module) -> dict[str, Any]:
+    """Build rich per-layer parameter aliases for kernel signature matching.
+
+    Example mappings for module ``q_proj``:
+      - ``q_proj_weight``
+      - ``q_weight``   (strips ``_proj`` suffix)
+      - ``q_proj_bias`` / ``q_bias``
+    """
+    named: dict[str, Any] = {}
+
+    for module_name, module in model.named_modules():
+        if not module_name:
+            continue
+        base = module_name.split(".")[-1]
+        compact = module_name.replace(".", "_")
+
+        if hasattr(module, "weight") and module.weight is not None:
+            named[f"{compact}_weight"] = module.weight
+            named[f"{base}_weight"] = module.weight
+            if base.endswith("_proj") and len(base) > len("_proj"):
+                named[f"{base[:-5]}_weight"] = module.weight
+
+        if hasattr(module, "bias") and module.bias is not None:
+            named[f"{compact}_bias"] = module.bias
+            named[f"{base}_bias"] = module.bias
+            if base.endswith("_proj") and len(base) > len("_proj"):
+                named[f"{base[:-5]}_bias"] = module.bias
+
+    return named
+
+
 def _run_once(
     fn: Callable, inputs: Tuple[torch.Tensor, ...], init_inputs: list, name: str
 ) -> torch.Tensor:
@@ -160,15 +192,27 @@ def _benchmark(
     name: str,
     warmup: int = 25,
     rep: int = 100,
+    device: str = "cuda",
 ) -> float:
     """Benchmark a kernel function using triton.testing.do_bench."""
     try:
-        ms = tt.do_bench(
-            lambda: fn(*inputs, *init_inputs),
-            warmup=warmup,
-            rep=rep,
-            return_mode="mean",
-        )
+        if device == "xpu":
+            samples = time_with_host_timer(
+                lambda: fn(*inputs, *init_inputs),
+                [],
+                num_warmup=warmup,
+                num_trials=rep,
+                device=device,
+                verbose=False,
+            )
+            ms = float(sum(samples) / len(samples)) if samples else float("inf")
+        else:
+            ms = tt.do_bench(
+                lambda: fn(*inputs, *init_inputs),
+                warmup=warmup,
+                rep=rep,
+                return_mode="mean",
+            )
         print(f"{name}: {ms:.4f} ms (mean over {rep} runs)")
         return ms
     except Exception as exc:
@@ -204,7 +248,9 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--warmup", type=int, default=25)
     parser.add_argument("--repeat", type=int, default=100)
     parser.add_argument("--size", type=int, default=4096, help="Problem size N")
-    parser.add_argument("--device", type=str, default="cuda", choices=["cuda", "cpu"])
+    parser.add_argument(
+        "--device", type=str, default="cuda", choices=["cuda", "xpu", "cpu"]
+    )
     parser.add_argument(
         "--dtype",
         type=str,
@@ -288,14 +334,32 @@ def _prepare_kernel(
     """
     kernel_function = load_kernel_function(kernel_file)
 
-    # Check if kernel expects model-derived parameters:
-    # - 'weight' / 'w' for Conv, Linear, Norm layers
-    # - pooling scalars (kernel_size, stride, padding, dilation) for Pool layers
-    _MODEL_PARAM_NAMES = {"weight", "w", "kernel_size", "stride", "padding", "dilation"}
     needs_model = False
     has_var_positional = False
     has_var_keyword = False
     kernel_params: list[str] = []
+    model_params: dict[str, Any] = {}
+    all_weights: list[Any] = []
+
+    # Extract model-derived params once (if model is available).
+    if Model is not None:
+        try:
+            extract_model = baseline_model
+            if extract_model is None:
+                extract_model = (
+                    Model(*init_inputs).to(device=device, dtype=dtype)
+                    if init_inputs
+                    else Model().to(device=device, dtype=dtype)
+                )
+            generic_params, all_weights = _extract_model_params(extract_model)
+            named_params = _build_named_model_params(extract_model)
+            # Specific names first, then generic fallback aliases.
+            model_params = {**generic_params, **named_params}
+        except Exception as exc:
+            if not quiet:
+                print(f"⚠️  Warning: Failed to extract model parameters: {exc}")
+                print("   Falling back to direct kernel invocation")
+
     try:
         sig = inspect.signature(kernel_function)
         kernel_params = [
@@ -309,7 +373,7 @@ def _prepare_kernel(
             k == inspect.Parameter.VAR_POSITIONAL for k in param_kinds
         )
         has_var_keyword = any(k == inspect.Parameter.VAR_KEYWORD for k in param_kinds)
-        if _MODEL_PARAM_NAMES.intersection(kernel_params):
+        if any(pname in model_params for pname in kernel_params):
             needs_model = True
         # If kernel uses *args/**kwargs, inspect source for weight-related patterns
         if not needs_model and (has_var_positional or has_var_keyword):
@@ -333,68 +397,57 @@ def _prepare_kernel(
 
     kernel_init_args: list = []
 
-    if needs_model and Model is not None:
+    if needs_model and model_params:
         try:
-            extract_model = baseline_model
-            if extract_model is None:
-                extract_model = (
-                    Model(*init_inputs).to(device=device, dtype=dtype)
-                    if init_inputs
-                    else Model().to(device=device, dtype=dtype)
-                )
+            original_fn = kernel_function
 
-            model_params, all_weights = _extract_model_params(extract_model)
-
-            if model_params:
-                original_fn = kernel_function
-
-                if has_var_positional and all_weights:
-                    # *args kernel: pass (inputs + weights) positionally,
-                    # config as kwargs with uniform tuples collapsed to scalars
-                    def kernel_with_model_varargs(*args, **kwargs):
-                        pos_args = list(args) + list(all_weights)
-                        config_kwargs = {}
-                        for k, v in model_params.items():
-                            if k not in (
-                                "weight",
-                                "w",
-                                "bias",
-                                "conv_bias",
-                                "add_bias",
+            if has_var_positional and all_weights:
+                # *args kernel: pass (inputs + weights) positionally,
+                # config as kwargs with uniform tuples collapsed to scalars.
+                def kernel_with_model_varargs(*args, **kwargs):
+                    pos_args = list(args) + list(all_weights)
+                    config_kwargs = {}
+                    for k, v in model_params.items():
+                        if k not in (
+                            "weight",
+                            "w",
+                            "bias",
+                            "conv_bias",
+                            "add_bias",
+                        ):
+                            if (
+                                isinstance(v, (tuple, list))
+                                and len(v) >= 1
+                                and all(e == v[0] for e in v)
                             ):
-                                if (
-                                    isinstance(v, (tuple, list))
-                                    and len(v) >= 1
-                                    and all(e == v[0] for e in v)
-                                ):
-                                    v = v[0]
-                                config_kwargs[k] = v
-                        return original_fn(*pos_args, **config_kwargs)
+                                v = v[0]
+                            config_kwargs[k] = v
+                    return original_fn(*pos_args, **config_kwargs)
 
-                    kernel_function = kernel_with_model_varargs
-                else:
-                    # Build a wrapper that maps extracted params into the kernel
-                    # signature by name.  Positional args (from *inputs) fill the
-                    # leading parameters that are NOT found in model_params.
-                    def kernel_with_model(*args, **kwargs):
-                        bound: dict[str, Any] = {}
-                        positional_idx = 0
-                        for pname in kernel_params:
-                            if pname in model_params:
-                                v = model_params[pname]
-                                if (
-                                    isinstance(v, (tuple, list))
-                                    and len(v) >= 1
-                                    and all(e == v[0] for e in v)
-                                ):
-                                    v = v[0]
-                                bound[pname] = v
-                            elif positional_idx < len(args):
-                                bound[pname] = args[positional_idx]
-                                positional_idx += 1
-                        return original_fn(**bound)
+                kernel_function = kernel_with_model_varargs
+            else:
+                # Build a wrapper that maps extracted params into the kernel
+                # signature by name. Positional args fill remaining unmatched
+                # leading parameters.
+                def kernel_with_model(*args, **kwargs):
+                    bound: dict[str, Any] = {}
+                    positional_idx = 0
+                    for pname in kernel_params:
+                        if pname in model_params:
+                            v = model_params[pname]
+                            if (
+                                isinstance(v, (tuple, list))
+                                and len(v) >= 1
+                                and all(e == v[0] for e in v)
+                            ):
+                                v = v[0]
+                            bound[pname] = v
+                        elif positional_idx < len(args):
+                            bound[pname] = args[positional_idx]
+                            positional_idx += 1
+                    return original_fn(**bound)
 
-                    kernel_function = kernel_with_model
+                kernel_function = kernel_with_model
         except Exception as exc:
             if not quiet:
                 print(f"⚠️  Warning: Failed to extract model parameters: {exc}")
@@ -471,7 +524,13 @@ def main():
         if not args.quiet:
             print("1. PyTorch Reference")
         baseline_time = _benchmark(
-            baseline_model, inputs, [], "PyTorch", args.warmup, args.repeat
+            baseline_model,
+            inputs,
+            [],
+            "PyTorch",
+            args.warmup,
+            args.repeat,
+            device=args.device,
         )
         results["kernels"]["pytorch_reference"] = {
             "time_ms": baseline_time,
@@ -512,7 +571,13 @@ def main():
 
     # Benchmark kernel
     kernel_time = _benchmark(
-        kernel_fn, inputs, kernel_init_args, kernel_name, args.warmup, args.repeat
+        kernel_fn,
+        inputs,
+        kernel_init_args,
+        kernel_name,
+        args.warmup,
+        args.repeat,
+        device=args.device,
     )
     results["kernels"][kernel_name] = {"time_ms": kernel_time, "path": str(args.kernel)}
 

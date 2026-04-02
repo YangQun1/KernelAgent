@@ -67,6 +67,16 @@ from triton_kernel_agent.platform.noop import (
     NoOpVerifier,
     NoOpWorkerRunner,
 )
+from triton_kernel_agent.platform.xpu import (
+    XpuAcceleratorSpecsProvider,
+    XpuBenchmarker,
+    XpuBottleneckAnalyzer,
+    XpuKernelProfiler,
+    XpuRAGPrescriber,
+    XpuRooflineAnalyzer,
+    XpuVerifier,
+    XpuWorkerRunner,
+)
 from triton_kernel_agent.platform.registry import PlatformRegistry, registry
 
 __all__ = [
@@ -101,6 +111,16 @@ __all__ = [
     "NoOpRooflineAnalyzer",
     "NoOpBottleneckAnalyzer",
     "NoOpRAGPrescriber",
+    # XPU implementations (manager)
+    "XpuVerifier",
+    "XpuBenchmarker",
+    "XpuWorkerRunner",
+    # XPU implementations (worker)
+    "XpuAcceleratorSpecsProvider",
+    "XpuKernelProfiler",
+    "XpuRooflineAnalyzer",
+    "XpuBottleneckAnalyzer",
+    "XpuRAGPrescriber",
     # Registry
     "PlatformRegistry",
     "registry",

@@ -197,7 +197,7 @@ registry = PlatformRegistry()
 
 
 def _register_builtins() -> None:
-    """Register the built-in nvidia and noop implementations."""
+    """Register the built-in nvidia, noop, and xpu implementations."""
 
     from triton_kernel_agent.platform.nvidia import (
         NvidiaAcceleratorSpecsProvider,
@@ -250,6 +250,32 @@ def _register_builtins() -> None:
     }
     for component, factory in _noop.items():
         registry.register(component, "noop", factory)
+
+    from triton_kernel_agent.platform.xpu import (
+        XpuAcceleratorSpecsProvider,
+        XpuBenchmarker,
+        XpuBottleneckAnalyzer,
+        XpuKernelProfiler,
+        XpuRAGPrescriber,
+        XpuRooflineAnalyzer,
+        XpuVerifier,
+        XpuWorkerRunner,
+    )
+
+    _xpu = {
+        # Manager-level
+        "verifier": XpuVerifier,
+        "benchmarker": XpuBenchmarker,
+        "worker_runner": XpuWorkerRunner,
+        # Worker-level
+        "specs_provider": XpuAcceleratorSpecsProvider,
+        "profiler": XpuKernelProfiler,
+        "roofline_analyzer": XpuRooflineAnalyzer,
+        "bottleneck_analyzer": XpuBottleneckAnalyzer,
+        "rag_prescriber": XpuRAGPrescriber,
+    }
+    for component, factory in _xpu.items():
+        registry.register(component, "xpu", factory)
 
 
 _register_builtins()

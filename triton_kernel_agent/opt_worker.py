@@ -265,18 +265,22 @@ class OptimizationWorker:
         )
 
         # Benchmarking
-        from triton_kernel_agent.opt_worker_component.benchmarking.benchmark import (
-            Benchmark,
-        )
+        if "benchmarker" in self._platform:
+            self.benchmarker = self._platform["benchmarker"]
+        else:
+            from triton_kernel_agent.opt_worker_component.benchmarking.benchmark import (
+                Benchmark,
+            )
 
-        self.benchmarker = Benchmark(
-            logger=self.logger,
-            artifacts_dir=self.artifact_dir,
-            benchmark_lock=self.benchmark_lock,
-            worker_id=self.worker_id,
-            warmup=self.benchmark_warmup,
-            repeat=self.benchmark_repeat,
-        )
+            self.benchmarker = Benchmark(
+                logger=self.logger,
+                artifacts_dir=self.artifact_dir,
+                benchmark_lock=self.benchmark_lock,
+                worker_id=self.worker_id,
+                warmup=self.benchmark_warmup,
+                repeat=self.benchmark_repeat,
+                target_platform=self.target_platform,
+            )
 
         # Profiler
         if "profiler" in self._platform:
