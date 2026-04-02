@@ -130,13 +130,22 @@ class BedrockProvider(BaseProvider):
         model_id = self._resolve_model_id(model_name)
         converse_messages, system_prompts = self._convert_messages(messages)
 
+        temperature = kwargs.get("temperature", 0.7)
+        if temperature > 1.0:
+            logger.warning(
+                "Bedrock Converse API does not support temperature > 1.0; "
+                "clamping to 1.0 (requested: %s)",
+                temperature,
+            )
+            temperature = 1.0
+
         # Build inference configuration
         inference_config: dict = {
             "maxTokens": min(
                 kwargs.get("max_tokens", 8192),
                 self.get_max_tokens_limit(model_name),
             ),
-            "temperature": kwargs.get("temperature", 0.7),
+            "temperature": temperature,
         }
         if "top_p" in kwargs:
             inference_config["topP"] = kwargs["top_p"]
@@ -197,5 +206,5 @@ class BedrockProvider(BaseProvider):
         return "bedrock"
 
     def get_max_tokens_limit(self, model_name: str) -> int:
-        """Bedrock Anthropic models generally support up to 8192 output tokens."""
-        return 8192
+        """Bedrock Anthropic models generally support up to 128000 output tokens."""
+        return 128000
